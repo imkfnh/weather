@@ -1,0 +1,10 @@
+{
+  "name": "Canyon Forecast",
+  "short_name": "Forecast",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#101c2c",
+  "theme_color": "#101c2c",
+  "icons": [{ "src": "icon.png", "sizes": "any", "type": "image/png" }]
+}
