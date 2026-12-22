@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Canyon Forecast</title>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon.png">
+<meta name="theme-color" content="#101c2c">
+<style>
+:root{--bg:#101c2c;--card:#1a2b42;--text:#eef4fb;--soft:#9db0c8;--line:#2e4466}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.4 system-ui,sans-serif;padding:calc(16px + env(safe-area-inset-top)) 14px calc(24px + env(safe-area-inset-bottom))}
+main{max-width:640px;margin:auto}
+h1{font-size:1.5rem;margin:0}
+p,small{color:var(--soft);margin:4px 0}
+section,details{background:var(--card);border-radius:18px;padding:14px;margin-top:14px}
+h2{font-size:1.1rem;margin:0 0 8px}
+button,input,select{font:inherit;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:8px 12px}
+input,select{width:100%;margin:4px 0 8px}
+.chips{display:flex;gap:8px;flex-wrap:wrap}
+.chips button[aria-pressed=true]{background:var(--c);border-color:var(--c);color:#08121f;font-weight:700}
+svg{width:100%;height:auto;margin-top:10px;touch-action:pan-y}
+svg text{fill:var(--soft);font-size:11px}
+.read{min-height:3em;font-variant-numeric:tabular-nums}
+</style>
+</head>
+<body>
+<main>
+<h1>Canyon Forecast</h1>
+<p id="status">Loading…</p>
+<details>
+  <summary>Location and units</summary>
+  <label>Latitude<input id="lat" inputmode="text"></label>
+  <label>Longitude<input id="lon" inputmode="text"></label>
+  <label>Elevation (meters)<input id="elev" inputmode="numeric"></label>
+  <label>Units<select id="units"><option value="us">°F, inches, mph</option><option value="metric">°C, cm, km/h</option></select></label>
+  <button id="save">Update forecast</button>
+  <button id="reset">Reset to home</button>
+</details>
+<div id="cards"></div>
+<small>Data from <a href="https://open-meteo.com" style="color:inherit">Open-Meteo</a>. Tap or drag on a chart to read an hour.</small>
+</main>
+<script>
+const HOME = {lat:40.0008, lon:-105.3277, elev:2130, units:"us"};
+const MODELS = {
+  nbm:  {name:"NBM",  id:"ncep_nbm_conus", c:"#7fd4ff"},
+  hrrr: {name:"HRRR", id:"gfs_hrrr",       c:"#ffc56b"},
+  ifs:  {name:"IFS",  id:"ecmwf_ifs",      c:"#c9a6ff"}
+};
+// First model in each list is the default
+const CARDS = [
+  {key:"temperature_2m", title:"Temperature", models:["nbm","ifs","hrrr"]},
+  {key:"snowfall",       title:"Snowfall",    models:["nbm","hrrr","ifs"], bars:true},
+  {key:"wind_speed_10m", title:"Wind",        models:["nbm","hrrr","ifs"], def:"hrrr"}
+];
+CARDS.forEach(c => c.on = new Set([c.def || c.models[0]]));
+
+const $ = id => document.getElementById(id);
+let settings = {...HOME}, data = null;
+try { Object.assign(settings, JSON.parse(localStorage.getItem("forecastSettings"))); } catch(e) {}
+
+function fill(){ for (const k in HOME) $(k).value = settings[k]; }
+
+async function load(){
+  $("status").textContent = "Loading…";
+  data = null; $("cards").innerHTML = "";
+  const us = settings.units === "us";
+  const q = new URLSearchParams({
+    latitude:settings.lat, longitude:settings.lon, elevation:settings.elev,
+    hourly:CARDS.map(c => c.key).join(","),
+    models:Object.values(MODELS).map(m => m.id).join(","),
+    forecast_hours:48, timezone:"auto",
+    temperature_unit:us ? "fahrenheit" : "celsius",
+    wind_speed_unit:us ? "mph" : "kmh",
+    precipitation_unit:us ? "inch" : "mm"
+  });
+  try {
+    const res = await fetch("https://api.open-meteo.com/v1/forecast?" + q);
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.reason);
+    data = json;
+    $("status").textContent = `Next 48 hours at ${settings.lat}, ${settings.lon} (${settings.elev} m)`;
+    render();
+  } catch(e) {
+    $("status").textContent = "Couldn't load the forecast: " + e.message;
+  }
+}
+
+const when = t => new Date(t).toLocaleString([], {weekday:"short", hour:"numeric"});
+
+function render(){
+  $("cards").innerHTML = "";
+  const times = data.hourly.time;
+  CARDS.forEach(card => {
+    const el = document.createElement("section");
+    const unit = data.hourly_units[card.key + "_" + MODELS.nbm.id] || "";
+    const series = card.models.filter(m => card.on.has(m)).map(m => ({
+      ...MODELS[m], v:data.hourly[card.key + "_" + MODELS[m].id] || []
+    }));
+    const all = series.flatMap(s => s.v).filter(v => v != null);
+    const min = card.bars ? 0 : Math.floor(Math.min(...all, 999));
+    let max = Math.ceil(Math.max(...all, card.bars ? 0.1 : min + 1) * 10) / 10;
+    const x = i => 36 + i * 300 / (times.length - 1);
+    const y = v => 140 - (v - min) / (max - min) * 130;
+
+    let g = [min, (min+max)/2, max].map(v =>
+      `<line x1="36" x2="340" y1="${y(v)}" y2="${y(v)}" stroke="#2e4466"/><text x="0" y="${y(v)+4}">${+v.toFixed(2)}</text>`).join("");
+    times.forEach((t,i) => {
+      if (i % 12 === 0) g += `<text x="${x(i)}" y="158">${when(t)}</text>`;
+    });
+    series.forEach((s,n) => {
+      if (card.bars) {
+        const w = 5 / series.length;
+        s.v.forEach((v,i) => { if (v > 0) g += `<rect x="${x(i)+n*w}" y="${y(v)}" width="${w}" height="${140-y(v)}" fill="${s.c}"/>`; });
+      } else {
+        let d = "", pen = "M";
+        s.v.forEach((v,i) => {
+          if (v == null) { pen = "M"; return; }
+          d += `${pen}${x(i)} ${y(v)}`; pen = "L";
+        });
+        g += `<path d="${d}" fill="none" stroke="${s.c}" stroke-width="2.5"/>`;
+      }
+    });
+
+    const summary = series.map(s => {
+      const v = s.v.filter(n => n != null);
+      if (!v.length) return `${s.name}: no data here`;
+      const text = card.bars ? `${v.reduce((a,b) => a+b, 0).toFixed(2)} ${unit} total`
+        : card.key === "temperature_2m" ? `low ${Math.round(Math.min(...v))}, high ${Math.round(Math.max(...v))} ${unit}`
+        : `up to ${Math.round(Math.max(...v))} ${unit}`;
+      return `${s.name}: ${text}${v.length < times.length ? ` (only ${v.length} hours)` : ""}`;
+    }).join("<br>");
+
+    el.innerHTML = `<h2>${card.title} (${unit})</h2><div class="chips"></div>
+      <svg viewBox="0 0 360 165" role="img" aria-label="${card.title} chart">${g}<line class="cur" y1="10" y2="140" stroke="#fff" visibility="hidden"/></svg>
+      <div class="read">${summary}</div>`;
+
+    card.models.forEach(m => {
+      const b = document.createElement("button");
+      b.textContent = MODELS[m].name;
+      b.style.setProperty("--c", MODELS[m].c);
+      b.setAttribute("aria-pressed", card.on.has(m));
+      b.onclick = () => {
+        if (!card.on.has(m)) card.on.add(m);
+        else if (card.on.size > 1) card.on.delete(m);
+        render();
+      };
+      el.querySelector(".chips").append(b);
+    });
+
+    const svg = el.querySelector("svg");
+    const point = e => {
+      const box = svg.getBoundingClientRect();
+      const px = (e.clientX - box.left) / box.width * 360;
+      const i = Math.max(0, Math.min(times.length-1, Math.round((px-36) / 300 * (times.length-1))));
+      const cur = el.querySelector(".cur");
+      cur.setAttribute("x1", x(i)); cur.setAttribute("x2", x(i));
+      cur.setAttribute("visibility", "visible");
+      el.querySelector(".read").innerHTML = `${when(times[i])}<br>` +
+        series.map(s => `${s.name}: ${s.v[i] == null ? "no data" : s.v[i] + " " + unit}`).join(", ");
+    };
+    svg.onpointerdown = point;
+    svg.onpointermove = point;
+    $("cards").append(el);
+  });
+}
+
+function store(){ try { localStorage.setItem("forecastSettings", JSON.stringify(settings)); } catch(e) {} }
+$("save").onclick = () => {
+  for (const k in HOME) settings[k] = $(k).value.trim() || HOME[k];
+  store(); fill(); load();
+};
+$("reset").onclick = () => { settings = {...HOME}; store(); fill(); load(); };
+fill(); load();
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
+</script>
+</body>
+</html>
